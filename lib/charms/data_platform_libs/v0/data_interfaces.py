@@ -459,7 +459,7 @@ LIBAPI = 0
 
 # Increment this PATCH version before using `charmcraft publish-lib` or reset
 # to 0 if you are raising the major API version
-LIBPATCH = 62
+LIBPATCH = 63
 
 PYDEPS = ["ops>=2.0.0"]
 
@@ -980,17 +980,24 @@ class SecretCache:
         self._model = model
         self.component = component
         self._secrets: Dict[str, CachedSecret] = {}
+        # Lookups that found no secret, so a repeated read in the same hook doesn't ask Juju again.
+        # Keyed by the label and the URI and legacy labels it was looked up with, since either
+        # can find a secret that the label alone does not.
+        self._absent: Set[Tuple[str, Optional[str], Tuple[str, ...]]] = set()
 
     def get(
         self, label: str, uri: Optional[str] = None, legacy_labels: List[str] = []
     ) -> Optional[CachedSecret]:
         """Getting a secret from Juju Secret store or cache."""
-        if not self._secrets.get(label):
+        lookup = (label, uri, tuple(legacy_labels))
+        if not self._secrets.get(label) and lookup not in self._absent:
             secret = CachedSecret(
                 self._model, self.component, label, uri, legacy_labels=legacy_labels
             )
             if secret.meta:
                 self._secrets[label] = secret
+            else:
+                self._absent.add(lookup)
         return self._secrets.get(label)
 
     def add(self, label: str, content: Dict[str, str], relation: Relation) -> CachedSecret:
@@ -1001,6 +1008,7 @@ class SecretCache:
         secret = CachedSecret(self._model, self.component, label)
         secret.add_secret(content, relation)
         self._secrets[label] = secret
+        self._absent = {lookup for lookup in self._absent if lookup[0] != label}
         return self._secrets[label]
 
     def remove(self, label: str) -> None:
